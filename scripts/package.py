@@ -101,7 +101,7 @@ def main():
     }
     provenance = {
         "repository": "miyako/4d-plugin-splitter",
-        "version": "0.2.0",
+        "version": "0.2.1",
         "configuration": args.configuration,
         "architectures": sorted(arches),
         "gitRevision": output("git", "-C", str(ROOT), "rev-parse", "HEAD").strip(),
