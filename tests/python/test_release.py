@@ -87,6 +87,12 @@ class ReleaseTests(unittest.TestCase):
             "windowsInput": {
                 "name": "Splitter-windows-x64.zip", "sha256": "a" * 64,
                 "buildManifestSha256": "b" * 64, "binarySha256": "c" * 64,
+                "unsignedBinarySha256": "d" * 64,
+                "authenticode": {
+                    "signed": True, "signer": "miyako/4d-windows-signing",
+                    "serviceWorkflowRef": "miyako/4d-windows-signing/.github/workflows/sign-windows.yml@" + "1" * 40,
+                    "policySha": "2" * 40, "evidenceSha256": "e" * 64,
+                },
             },
             "signed": True, "published": False, "dmgStapled": True, "zipStapled": False,
             "notarization": {"zip": {"status": "Accepted"}, "dmg": {"status": "Accepted"}},
@@ -151,6 +157,14 @@ class ReleaseTests(unittest.TestCase):
             ("finalArtifactsSha256", {}), ("version", "99.0.0"),
             ("windowsInput", {**self.provenance["windowsInput"], "binarySha256": "not-a-sha"}),
             ("windowsInput", {**self.provenance["windowsInput"], "name": "other.zip"}),
+            ("windowsInput", {k: v for k, v in self.provenance["windowsInput"].items()
+                              if k != "authenticode"}),
+            ("windowsInput", {**self.provenance["windowsInput"], "authenticode": {
+                **self.provenance["windowsInput"]["authenticode"], "signed": False}}),
+            ("windowsInput", {**self.provenance["windowsInput"], "authenticode": {
+                **self.provenance["windowsInput"]["authenticode"], "signer": "elsewhere"}}),
+            ("windowsInput", {**self.provenance["windowsInput"], "unsignedBinarySha256": "c" * 64}),
+            ("windowsInput", {**self.provenance["windowsInput"], "unsignedBinarySha256": "x"}),
         ):
             with self.subTest(key=key), self.assertRaises(RuntimeError):
                 self.write_provenance({**self.provenance, key: value})

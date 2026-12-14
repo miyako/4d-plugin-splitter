@@ -17,8 +17,8 @@ license together with the complete ICU/data and 4D Plug-in SDK notices under
 Download from [Releases](https://github.com/miyako/4d-plugin-splitter/releases/latest).
 Each release ships `Splitter-X.Y.Z.dmg` and `Splitter-X.Y.Z.zip` with **the same
 cross-platform `Splitter.bundle`**: a universal arm64/x86_64 macOS binary
-(Developer ID signed and notarized) and a Windows x64 binary (not Authenticode
-signed). Either archive works on either platform; you can download on a Mac and
+(Developer ID signed and notarized) and a Windows x64 binary (Authenticode signed
+by 4D Japan with an RFC 3161 timestamp; releases up to v0.2.0 were unsigned). Either archive works on either platform; you can download on a Mac and
 copy the bundle to Windows. The DMG is stapled, the ZIP is not.
 Releases up to v0.1.3 shipped separate macOS-only and Windows-only packages; the
 macOS packages from those releases do not load on Windows.
@@ -359,9 +359,14 @@ After bumping, open Actions → **Build** → **Run workflow**, select **main**,
 run it once. It rejects versions whose tag already exists, builds/tests both
 platforms using reusable [`native.yml`](.github/workflows/native.yml), then calls
 [`sign-macos.yml`](.github/workflows/sign-macos.yml) only after **all native and
-real-host checks succeed**. That job verifies both unsigned packages, requires
-their shared resources to be byte-identical, merges `Contents/Windows64/Splitter.4DX`
-into the universal bundle, then signs and notarizes the single cross-platform bundle. Both use the same dispatch commit and run. Native
+real-host checks succeed**. Before that, the tested `Splitter.4DX` from the
+Windows package is Authenticode signed by the central 4D signer
+([`miyako/4d-windows-signing`](https://github.com/miyako/4d-windows-signing),
+pinned to an exact commit), and `verify-signed-windows` binds the signer's
+evidence to this run and to the tested binary. The signing job verifies both
+unsigned packages, requires their shared resources to be byte-identical, merges
+the signed `Contents/Windows64/Splitter.4DX` into the universal bundle, then signs
+and notarizes the single cross-platform bundle. Both use the same dispatch commit and run. Native
 jobs have read-only permissions and no signing secrets. Signing receives only
 the six existing signing secrets; missing credentials or failed signing or
 notarization fail the run and prevent publication.
@@ -378,8 +383,8 @@ Build deliberately rejects the existing tag.
 
 Signing outputs and diagnostic logs remain available as Actions artifacts.
 The DMG is stapled; the ZIP is not. The unchanged internal build manifest describes the
-unsigned macOS input (the merged Windows binary is recorded in `windowsInput` of
-`signing-provenance.json`); signed ZIPs intentionally fail unsigned-only `unpack.py`
+unsigned macOS input (the merged, Authenticode-signed Windows binary and its
+unsigned original are recorded in `windowsInput` of `signing-provenance.json`); signed ZIPs intentionally fail unsigned-only `unpack.py`
 verification and must instead be checked against their external signing
 provenance and macOS signature.
 

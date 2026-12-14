@@ -113,10 +113,29 @@ assert mac_shared == shared(windows_files, "Contents/Windows64/"), \
     "macOS and Windows packages have different resources"
 for key in sorted(mac_shared):
     assert sha(mac_files[key]) == sha(windows_files[key]), f"Platform resources differ: {key}"
+# The tested unsigned binary was Authenticode-signed by the central 4D signer in
+# this run; verify-signed-windows bound the result to the run and to this binary.
+import re
+unsigned_sha = sha(windows_files["Contents/Windows64/Splitter.4DX"])
+expected_unsigned = os.environ["UNSIGNED_WINDOWS_SHA256"]
+expected_signed = os.environ["SIGNED_WINDOWS_SHA256"]
+assert all(re.fullmatch(r"[0-9a-f]{64}", v) for v in (expected_unsigned, expected_signed))
+assert unsigned_sha == expected_unsigned, "Windows package binary is not the binary sent for signing"
+signed_dir = work / "incoming-windows-signed"
+evidence_doc = json.loads((signed_dir / "evidence.json").read_text())
+assert [f["path"] for f in evidence_doc["files"]] == ["Splitter.4DX"], "Unexpected signer evidence"
+signed_entry = evidence_doc["files"][0]
+signed_source = signed_dir / "signed/Splitter.4DX"
+assert signed_entry["original_sha256"] == unsigned_sha, "Signer evidence is for another binary"
+assert signed_entry["signed_sha256"] == sha(signed_source) == expected_signed, \
+    "Signed Windows binary does not match its verified evidence"
+assert evidence_doc["source"]["run_id"] == os.environ["GITHUB_RUN_ID"] \
+    and evidence_doc["source"]["commit"] == os.environ["GITHUB_SHA"], "Signer evidence is for another run"
 windows_binary = bundle / "Contents/Windows64/Splitter.4DX"
 windows_binary.parent.mkdir()
-shutil.copyfile(windows_files["Contents/Windows64/Splitter.4DX"], windows_binary)
+shutil.copyfile(signed_source, windows_binary)
 assert {p.name for p in windows_binary.parent.iterdir()} == {"Splitter.4DX"}
+shutil.copyfile(signed_dir / "evidence.json", evidence / "windows-signing-evidence.json")
 shutil.copyfile(manifest_path, evidence / "unsigned-build-manifest.json")
 shutil.copyfile(windows_manifest_path, evidence / "unsigned-windows-build-manifest.json")
 provenance = {
@@ -137,6 +156,14 @@ provenance = {
         "sha256": sha(work / "incoming-windows/Splitter-windows-x64.zip"),
         "buildManifestSha256": sha(windows_manifest_path),
         "binarySha256": sha(windows_binary),
+        "unsignedBinarySha256": unsigned_sha,
+        "authenticode": {
+            "signed": True,
+            "signer": "miyako/4d-windows-signing",
+            "serviceWorkflowRef": evidence_doc["source"]["service_workflow_ref"],
+            "policySha": evidence_doc["source"]["policy_sha"],
+            "evidenceSha256": sha(signed_dir / "evidence.json"),
+        },
     },
 }
 (work / "prepared.json").write_text(json.dumps(provenance, indent=2) + "\n")
@@ -145,7 +172,7 @@ PY
     [[ "$(lipo -archs "$BUNDLE/Contents/MacOS/Splitter")" == "x86_64 arm64" \
         || "$(lipo -archs "$BUNDLE/Contents/MacOS/Splitter")" == "arm64 x86_64" ]]
     lipo "$BUNDLE/Contents/MacOS/Splitter" -verify_arch arm64 x86_64
-    echo "Unsigned macOS and Windows packages verified and merged; no downloaded code was executed."
+    echo "Unsigned macOS and Windows packages verified; the Authenticode-signed Windows binary merged; no downloaded code was executed."
 }
 
 notarize() {
@@ -310,8 +337,9 @@ provenance.update({
     "manifestSemantics": (
         "The sealed internal build-manifest.json is unchanged unsigned-build provenance. "
         "Its executable hash and signed=false describe the unsigned input, not these signed outputs. "
-        "It lists only the macOS input files; Contents/Windows64/Splitter.4DX was merged from the "
-        "verified Windows x64 input recorded in windowsInput before signing. "
+        "It lists only the macOS input files; Contents/Windows64/Splitter.4DX is the "
+        "Authenticode-signed copy of the verified Windows x64 input recorded in windowsInput, "
+        "merged before macOS signing. "
         "scripts/unpack.py is an unsigned-package verifier and rejects the signed ZIP. "
         "Verify these external final hashes and use codesign to verify the signed bundle instead."
     ),

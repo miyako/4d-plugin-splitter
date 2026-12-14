@@ -35,9 +35,112 @@ jobs:
     needs: version
     uses: ./.github/workflows/native.yml
 
-  sign:
+  # Windows x64: the tested Splitter.4DX is Authenticode-signed by the central
+  # 4D signer (miyako/4d-windows-signing, pinned SHA), bound to this run, and
+  # only then merged into the bundle by sign-macos.yml.
+  windows-unsigned:
     needs: native
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+      artifact-digest: ${{ steps.unsigned.outputs.artifact-digest }}
+      binary-sha256: ${{ steps.extract.outputs.binary-sha256 }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: windows-x64
+          path: build/windows-incoming
+      - name: Extract the tested Windows x64 binary from its verified package
+        id: extract
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/unpack.py build/windows-incoming/Splitter-windows-x64.zip build/windows-unpacked
+          mkdir build/windows-signing-input
+          cp build/windows-unpacked/Splitter.bundle/Contents/Windows64/Splitter.4DX build/windows-signing-input/Splitter.4DX
+          echo "binary-sha256=$(sha256sum build/windows-signing-input/Splitter.4DX | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Upload the unsigned Windows binary for central signing
+        id: unsigned
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: windows-unsigned-${{ github.run_id }}-${{ github.run_attempt }}
+          path: build/windows-signing-input/Splitter.4DX
+          if-no-files-found: error
+          retention-days: 1
+
+  sign-windows:
+    needs: windows-unsigned
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    uses: miyako/4d-windows-signing/.github/workflows/sign-windows.yml@64b109de5473650452815bffe045dc2006abfaf4
+    with:
+      unsigned-artifact-id: ${{ needs.windows-unsigned.outputs.artifact-id }}
+      unsigned-artifact-digest: ${{ needs.windows-unsigned.outputs.artifact-digest }}
+
+  verify-signed-windows:
+    needs: [windows-unsigned, sign-windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      signed-sha256: ${{ steps.check.outputs.signed-sha256 }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          artifact-ids: ${{ needs.sign-windows.outputs.signed-artifact-id }}
+          path: signed-windows
+          merge-multiple: true
+      - name: Bind signed Splitter.4DX to this run and to the tested binary
+        id: check
+        env:
+          SIGNED_FILE: Splitter.4DX
+          UNSIGNED_ARTIFACT_ID: ${{ needs.windows-unsigned.outputs.artifact-id }}
+          UNSIGNED_ARTIFACT_DIGEST: ${{ needs.windows-unsigned.outputs.artifact-digest }}
+          TESTED_SHA256: ${{ needs.windows-unsigned.outputs.binary-sha256 }}
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib
+          env = os.environ
+          root = pathlib.Path("signed-windows")
+          ev = json.loads((root / "evidence.json").read_text(encoding="utf-8"))
+          src = ev["source"]
+          digest = env["UNSIGNED_ARTIFACT_DIGEST"].removeprefix("sha256:")
+          want = {"repository": env["GITHUB_REPOSITORY"], "repository_id": env["GITHUB_REPOSITORY_ID"],
+                  "run_id": env["GITHUB_RUN_ID"], "run_attempt": env["GITHUB_RUN_ATTEMPT"],
+                  "commit": env["GITHUB_SHA"], "ref": "refs/heads/main", "event": "workflow_dispatch",
+                  "artifact_id": env["UNSIGNED_ARTIFACT_ID"]}
+          bad = [k for k, v in want.items() if str(src.get(k)) != v]
+          if bad or src.get("artifact_sha256", "").removeprefix("sha256:") != digest:
+              raise SystemExit(f"evidence does not match this run: {bad or ['artifact_sha256']}")
+          files = ev["files"]
+          if [f["path"] for f in files] != [env["SIGNED_FILE"]]:
+              raise SystemExit("evidence must cover exactly Splitter.4DX")
+          f = files[0]
+          signed = hashlib.sha256((root / "signed" / f["path"]).read_bytes()).hexdigest()
+          original = hashlib.sha256((root / "original" / f["path"]).read_bytes()).hexdigest()
+          if (signed != f["signed_sha256"] or original != f["original_sha256"]
+                  or original != env["TESTED_SHA256"]
+                  or f["signature"].get("valid") is not True or f["signature"].get("timestamped") is not True):
+              raise SystemExit("signed file does not match its verified evidence or the tested binary")
+          print(f"{f['path']}: {original} -> {signed}")
+          with open(env["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"signed-sha256={signed}\n")
+          PY
+
+  sign:
+    needs: [native, windows-unsigned, sign-windows, verify-signed-windows]
     uses: ./.github/workflows/sign-macos.yml
+    with:
+      signed-windows-artifact-id: ${{ needs.sign-windows.outputs.signed-artifact-id }}
+      signed-windows-sha256: ${{ needs.verify-signed-windows.outputs.signed-sha256 }}
+      unsigned-windows-sha256: ${{ needs.windows-unsigned.outputs.binary-sha256 }}
     permissions:
       contents: read
       actions: read
@@ -50,7 +153,7 @@ jobs:
       NOTARYTOOL_TEAM_ID: ${{ secrets.NOTARYTOOL_TEAM_ID }}
 
   release:
-    needs: [version, native, sign]
+    needs: [version, native, verify-signed-windows, sign]
     if: needs.sign.outputs.signed == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10

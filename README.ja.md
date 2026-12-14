@@ -17,7 +17,7 @@ ICU/データおよび 4D Plug-in SDK の完全なライセンス表記が
 [Releases](https://github.com/miyako/4d-plugin-splitter/releases/latest) からダウンロードしてください。
 各リリースには `Splitter-X.Y.Z.dmg` と `Splitter-X.Y.Z.zip` があり、どちらにも**同一の
 クロスプラットフォーム `Splitter.bundle`** が入っています。中身は macOS 用ユニバーサル（arm64/x86_64）バイナリ
-（Developer ID 署名・公証済み）と Windows x64 バイナリ（Authenticode 署名なし）です。
+（Developer ID 署名・公証済み）と Windows x64 バイナリ（4D Japan による Authenticode 署名・RFC 3161 タイムスタンプ付き。v0.2.0 までのリリースは未署名）です。
 どちらのアーカイブもどちらのプラットフォームで使えるので、Mac でダウンロードして
 バンドルを Windows にコピーしてもかまいません。DMG にはステープルが付いていますが、ZIP には付いていません。
 v0.1.3 までのリリースは macOS 専用と Windows 専用のパッケージを別々に配布していました。
@@ -354,8 +354,12 @@ main への push のビルドが起動しないため、新しいコミットの
 1 回実行します。タグがすでに存在するバージョンは拒否し、再利用可能な
 [`native.yml`](.github/workflows/native.yml) で両プラットフォームのビルド/テストを行い、
 **すべてのネイティブチェックと実ホストでのチェックが成功した後に限り**
-[`sign-macos.yml`](.github/workflows/sign-macos.yml) を呼び出します。このジョブは 2 つの未署名パッケージを検証し、
-共有リソースがバイト単位で同一であることを確認したうえで、`Contents/Windows64/Splitter.4DX` を
+[`sign-macos.yml`](.github/workflows/sign-macos.yml) を呼び出します。その前に、Windows パッケージの
+テスト済み `Splitter.4DX` は 4D の中央署名サービス
+（[`miyako/4d-windows-signing`](https://github.com/miyako/4d-windows-signing)、コミットを固定）で
+Authenticode 署名され、`verify-signed-windows` が署名の証跡をこの実行とテスト済みバイナリに結び付けます。
+署名ジョブは 2 つの未署名パッケージを検証し、
+共有リソースがバイト単位で同一であることを確認したうえで、署名済みの `Contents/Windows64/Splitter.4DX` を
 ユニバーサルバンドルにマージし、単一のクロスプラットフォームバンドルに署名して公証します。どちらも同じ実行コミット・同じ実行を使います。ネイティブの
 ジョブは読み取り専用の権限で、署名用シークレットは持ちません。署名ジョブが受け取るのは
 既存の 6 つの署名用シークレットだけです。認証情報が欠けている場合や、署名・公証に失敗した場合は
@@ -373,7 +377,7 @@ main への push のビルドが起動しないため、新しいコミットの
 
 署名の出力と診断ログは Actions アーティファクトとして引き続き入手できます。
 DMG にはステープルが付いていますが、ZIP には付いていません。内部のビルドマニフェストは変更されず、
-未署名の macOS 入力を記述しています（マージした Windows バイナリは `signing-provenance.json` の
+未署名の macOS 入力を記述しています（マージした Authenticode 署名済み Windows バイナリと未署名の元バイナリは `signing-provenance.json` の
 `windowsInput` に記録されます）。署名済み ZIP は未署名専用の `unpack.py` の検証には意図的に
 失敗するので、代わりに外部の署名来歴と macOS の署名で確認してください。
 

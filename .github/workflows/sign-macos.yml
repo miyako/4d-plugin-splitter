@@ -2,6 +2,19 @@ name: Merge platforms, sign and notarize the plug-in bundle
 
 on:
   workflow_call:
+    inputs:
+      signed-windows-artifact-id:
+        description: Artifact ID of the central signer's output for Splitter.4DX
+        required: true
+        type: string
+      signed-windows-sha256:
+        description: SHA-256 of the signed Splitter.4DX, verified against signer evidence
+        required: true
+        type: string
+      unsigned-windows-sha256:
+        description: SHA-256 of the tested unsigned Splitter.4DX that was sent for signing
+        required: true
+        type: string
     outputs:
       signed:
         description: Whether signing and notarization succeeded
@@ -61,7 +74,16 @@ jobs:
         with:
           name: windows-x64
           path: build/macos-signing/incoming-windows
-      - name: Verify unsigned packages, merge Windows x64 into the universal bundle
+      - name: Download the Authenticode-signed Windows x64 binary
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          artifact-ids: ${{ inputs.signed-windows-artifact-id }}
+          path: build/macos-signing/incoming-windows-signed
+          merge-multiple: true
+      - name: Verify unsigned packages, merge the signed Windows x64 binary into the universal bundle
+        env:
+          SIGNED_WINDOWS_SHA256: ${{ inputs.signed-windows-sha256 }}
+          UNSIGNED_WINDOWS_SHA256: ${{ inputs.unsigned-windows-sha256 }}
         run: bash scripts/sign_macos.sh prepare
       - name: Sign and notarize (all six secrets required)
         id: signing

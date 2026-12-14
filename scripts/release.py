@@ -73,8 +73,15 @@ def validate_signed(directory, version, env):
     windows = provenance["windowsInput"]
     require(windows["name"] == "Splitter-windows-x64.zip"
             and all(re.fullmatch(r"[0-9a-f]{64}", windows[key])
-                    for key in ("sha256", "buildManifestSha256", "binarySha256")),
+                    for key in ("sha256", "buildManifestSha256", "binarySha256",
+                                "unsignedBinarySha256")),
             "Signed bundle lacks verified Windows x64 provenance")
+    authenticode = windows.get("authenticode") or {}
+    require(authenticode.get("signed") is True
+            and authenticode.get("signer") == "miyako/4d-windows-signing"
+            and windows["binarySha256"] != windows["unsignedBinarySha256"]
+            and re.fullmatch(r"[0-9a-f]{64}", str(authenticode.get("evidenceSha256", ""))),
+            "Windows x64 binary lacks central Authenticode signing provenance")
     require(provenance["signed"] is True and provenance["published"] is False,
             "Expected signed, unpublished artifacts")
     require(provenance["dmgStapled"] is True and provenance["zipStapled"] is False,
@@ -122,7 +129,8 @@ def prepare_release(directory, version, env):
         "cross-platform `Splitter.bundle`:\n\n"
         "- macOS: universal arm64/x86_64, Developer ID signed and notarized. "
         "The DMG is stapled; the ZIP is not.\n"
-        "- Windows: native x64 (`Contents/Windows64/Splitter.4DX`), not Authenticode signed.\n"
+        "- Windows: native x64 (`Contents/Windows64/Splitter.4DX`), Authenticode signed "
+        "(4D Japan, RFC 3161 timestamp) by the central miyako/4d-windows-signing signer.\n"
         "- Copy the entire `Splitter.bundle` into the host project's `Plugins/` folder "
         "on either platform.\n\n"
         "Verify downloads with `SHA256SUMS`, external `signing-provenance.json`, "
