@@ -6,6 +6,101 @@
       "theme": "Splitter",
       "syntax": "Split_string_Ex(&T;&T;&L;&J):C",
       "threadSafe": true
+    },
+    {
+      "theme": "Splitter",
+      "syntax": "Split_lines(&T;&J):C",
+      "threadSafe": true
+    },
+    {
+      "theme": "Splitter",
+      "syntax": "Split_partition(&T;&T;&L;&J):J",
+      "threadSafe": true
+    },
+    {
+      "theme": "Splitter",
+      "syntax": "Split_tokens(&T;&T;&L;&J):C",
+      "threadSafe": true
+    },
+    {
+      "theme": "Splitter",
+      "syntax": "Split_regex_scan(&T;&T;&J):C",
+      "threadSafe": true
+    },
+    {
+      "theme": "Splitter",
+      "syntax": "Split_regex_extract(&T;&T;&J):C",
+      "threadSafe": true
+    },
+    {
+      "theme": "Splitter",
+      "syntax": "Split_words(&T;&T;&J):C",
+      "threadSafe": true
+    },
+    {
+      "theme": "Splitter",
+      "syntax": "Split_sentences(&T;&T;&J):C",
+      "threadSafe": true
+    },
+    {
+      "theme": "Splitter",
+      "syntax": "Split_identifiers(&T;&J):C",
+      "threadSafe": true
+    },
+    {
+      "theme": "Splitter",
+      "syntax": "Split_csv_parse(&T;&J):J",
+      "threadSafe": true
+    },
+    {
+      "theme": "Splitter",
+      "syntax": "Split_csv_write(&C;&J):T",
+      "threadSafe": true
+    },
+    {
+      "theme": "Splitter",
+      "syntax": "Split_csv_reader_open(&J):L",
+      "threadSafe": true
+    },
+    {
+      "theme": "Splitter",
+      "syntax": "Split_csv_reader_feed(&L;&T):J",
+      "threadSafe": true
+    },
+    {
+      "theme": "Splitter",
+      "syntax": "Split_csv_reader_finish(&L):J",
+      "threadSafe": true
+    },
+    {
+      "theme": "Splitter",
+      "syntax": "Split_csv_reader_dispose(&L):L",
+      "threadSafe": true
+    },
+    {
+      "theme": "Splitter",
+      "syntax": "Split_pattern_compile(&T;&J):L",
+      "threadSafe": true
+    },
+    {
+      "theme": "Splitter",
+      "syntax": "Split_pattern_dispose(&L):L",
+      "threadSafe": true
+    },
+    {
+      "theme": "Splitter",
+      "syntax": "Split_pattern_split(&L;&T;&J):C",
+      "threadSafe": true
+    },
+    {
+      "theme": "Splitter",
+      "syntax": "Split_pattern_scan(&L;&T;&J):C",
+      "threadSafe": true
+    },
+    {
+      "theme": "Splitter",
+      "syntax": "Split_batch(&C;&T;&L;&J):C",
+      "threadSafe": true
     }
   ]
 }

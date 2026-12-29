@@ -496,9 +496,15 @@ void split(PA_PluginParameters params)
 
 }
 
+void run_splitter_extension(PA_long32 selector, PA_PluginParameters params);
+
 void PluginMain(PA_long32 selector, PA_PluginParameters params)
 {
-    if (selector != 1) return;
+    if (selector <= 0) return;
+    if (selector != 1) {
+        run_splitter_extension(selector, params);
+        return;
+    }
     try {
         split(params);
     } catch (const splitter::Error&) {

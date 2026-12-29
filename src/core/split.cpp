@@ -9,6 +9,7 @@
 #include <chrono>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <type_traits>
 #include <utility>
 
@@ -87,11 +88,21 @@ public:
         ++candidates_;
     }
 
-    void emit(std::size_t start, std::size_t length) {
+    void reserve_item() {
         check();
-        require(spans.size() < limits_.max_items, "item limit exceeded");
+        require(items_ < limits_.max_items, "item limit exceeded");
+        ++items_;
+    }
+
+    void reserve_output(std::size_t length) {
+        check();
         require(length <= limits_.max_output_units - output_units_, "output limit exceeded");
         output_units_ += length;
+    }
+
+    void emit(std::size_t start, std::size_t length) {
+        reserve_item();
+        reserve_output(length);
         spans.push_back({start, length});
     }
 
@@ -102,6 +113,7 @@ private:
     Clock::time_point deadline_;
     std::size_t ticks_ = 0;
     std::size_t candidates_ = 0;
+    std::size_t items_ = 0;
     std::size_t output_units_ = 0;
 };
 
@@ -464,6 +476,497 @@ std::vector<Span> graphemes(std::u16string_view input, const Limits& limits, boo
     }
     require(static_cast<std::size_t>(start) == input.size(), "incomplete grapheme boundaries");
     return std::move(operation.spans);
+}
+
+std::vector<Line> lines(std::u16string_view input, const Limits& limits) {
+    validate(limits, input);
+    Operation operation(limits);
+    std::vector<Line> result;
+    std::size_t start = 0;
+    std::size_t position = 0;
+    while (position < input.size()) {
+        operation.tick();
+        const auto unit = input[position];
+        if (unit == u'\r' || unit == u'\n') {
+            const std::size_t end = position;
+            std::size_t ending_start = position;
+            if (unit == u'\r' && position + 1 < input.size() && input[position + 1] == u'\n') {
+                position += 2;
+            } else {
+                ++position;
+            }
+            operation.reserve_item();
+            operation.reserve_output(end - start);
+            result.push_back({{start, end - start}, {ending_start, position - ending_start}});
+            start = position;
+        } else {
+            ++position;
+        }
+    }
+    operation.reserve_item();
+    operation.reserve_output(input.size() - start);
+    result.push_back({{start, input.size() - start}, {input.size(), 0}});
+    return result;
+}
+
+Partition partition(std::u16string_view input, std::u16string_view separator,
+                    bool last, const Limits& limits) {
+    validate(limits, input);
+    validate_pattern(separator.size(), limits);
+    Operation operation(limits);
+    operation.reserve_output(input.size());
+    const auto missing = [&]() {
+        return Partition{false, {0, input.size()}, {input.size(), 0}, {input.size(), 0}};
+    };
+    if (separator.empty()) return missing();
+    std::size_t found = std::u16string_view::npos;
+    std::size_t position = 0;
+    while (position + separator.size() <= input.size()) {
+        operation.check();
+        operation.tick();
+        if (matches_at(input, position, separator, operation)) {
+            found = position;
+            if (!last) break;
+            position += separator.size();
+        } else {
+            ++position;
+        }
+    }
+    if (found == std::u16string_view::npos) return missing();
+    return Partition{true,
+                     {0, found},
+                     {found, separator.size()},
+                     {found + separator.size(), input.size() - found - separator.size()}};
+}
+
+namespace {
+
+Token text_token(Span span) { return Token{span, TokenKind::text}; }
+Token delimiter_token(Span span) { return Token{span, TokenKind::delimiter}; }
+
+void emit_token(std::vector<Token>& output, Operation& operation,
+                Span span, TokenKind kind) {
+    operation.reserve_item();
+    operation.reserve_output(span.length);
+    output.push_back(Token{span, kind});
+}
+
+} // namespace
+
+std::vector<Token> tokens_literal(std::u16string_view input,
+                                  std::u16string_view separator,
+                                  std::optional<std::size_t> max_splits,
+                                  bool retain, const Limits& limits) {
+    validate(limits, input);
+    validate_pattern(separator.size(), limits);
+    Operation operation(limits);
+    std::vector<Token> result;
+    if (max_splits && *max_splits == 0) {
+        emit_token(result, operation, {0, input.size()}, TokenKind::text);
+        return result;
+    }
+    if (separator.empty()) {
+        std::size_t cursor = 0;
+        std::size_t consumed = 0;
+        while (cursor < input.size()) {
+            if (max_splits && consumed == *max_splits) {
+                emit_token(result, operation, {cursor, input.size() - cursor}, TokenKind::text);
+                return result;
+            }
+            emit_token(result, operation, {cursor, 1}, TokenKind::text);
+            ++cursor;
+            ++consumed;
+        }
+        if (input.empty()) {
+            emit_token(result, operation, {0, 0}, TokenKind::text);
+        }
+        return result;
+    }
+    std::size_t cursor = 0;
+    std::size_t position = 0;
+    std::size_t consumed = 0;
+    while (position < input.size() && (!max_splits || consumed < *max_splits)) {
+        operation.tick();
+        if (separator.size() <= input.size() - position &&
+            matches_at(input, position, separator, operation)) {
+            operation.candidate();
+            emit_token(result, operation, {cursor, position - cursor}, TokenKind::text);
+            if (retain) {
+                emit_token(result, operation, {position, separator.size()},
+                           TokenKind::delimiter);
+            }
+            position += separator.size();
+            cursor = position;
+            ++consumed;
+        } else {
+            ++position;
+        }
+    }
+    emit_token(result, operation, {cursor, input.size() - cursor}, TokenKind::text);
+    return result;
+}
+
+std::vector<Token> tokens_literals(std::u16string_view input,
+                                   const std::vector<std::u16string>& separators,
+                                   std::optional<std::size_t> max_splits,
+                                   bool retain, const Limits& limits) {
+    validate(limits, input);
+    require(separators.size() <= 256, "separator count limit exceeded");
+    std::size_t total = 0;
+    for (const auto& separator : separators) {
+        require(!separator.empty(), "empty list separator");
+        require(separator.size() <= limits.max_pattern_units - total, "pattern limit exceeded");
+        total += separator.size();
+        (void)icu_length(separator.size());
+    }
+    Operation operation(limits);
+    std::vector<Token> result;
+    if (max_splits && *max_splits == 0) {
+        emit_token(result, operation, {0, input.size()}, TokenKind::text);
+        return result;
+    }
+    if (separators.empty()) {
+        emit_token(result, operation, {0, input.size()}, TokenKind::text);
+        return result;
+    }
+    std::size_t cursor = 0;
+    std::size_t position = 0;
+    std::size_t consumed = 0;
+    while (position < input.size() && (!max_splits || consumed < *max_splits)) {
+        operation.tick();
+        std::size_t longest = 0;
+        for (const auto& separator : separators) {
+            operation.tick();
+            if (separator.size() > longest &&
+                matches_at(input, position, separator, operation)) {
+                longest = separator.size();
+            }
+        }
+        if (longest == 0) {
+            ++position;
+            continue;
+        }
+        operation.candidate();
+        emit_token(result, operation, {cursor, position - cursor}, TokenKind::text);
+        if (retain) {
+            emit_token(result, operation, {position, longest}, TokenKind::delimiter);
+        }
+        position += longest;
+        cursor = position;
+        ++consumed;
+    }
+    emit_token(result, operation, {cursor, input.size() - cursor}, TokenKind::text);
+    return result;
+}
+
+namespace {
+
+void configure_regex(URegularExpression* matcher, const Limits& limits,
+                     Operation& operation, UErrorCode& status) {
+    uregex_setTimeLimit(matcher, limits.regex_steps, &status);
+    uregex_setStackLimit(matcher, limits.regex_stack_bytes, &status);
+    uregex_setMatchCallback(matcher, match_callback, &operation, &status);
+    uregex_setFindProgressCallback(matcher, find_callback, &operation, &status);
+}
+
+std::unique_ptr<URegularExpression, decltype(&uregex_close)>
+open_regex(std::u16string_view pattern, RegexFlags flags, const Limits& limits,
+           Operation& operation) {
+    UnicodeBuffer expression(pattern);
+    std::uint32_t options = 0;
+    if (flags.case_insensitive) options |= UREGEX_CASE_INSENSITIVE;
+    if (flags.multiline) options |= UREGEX_MULTILINE;
+    if (flags.dot_all) options |= UREGEX_DOTALL;
+    if (flags.comments) options |= UREGEX_COMMENTS;
+    if (flags.unicode_words) options |= UREGEX_UWORD;
+    if (flags.unix_lines) options |= UREGEX_UNIX_LINES;
+    UErrorCode status = U_ZERO_ERROR;
+    UParseError parse_error{};
+    const std::int32_t pattern_length = pattern.empty() ? -1 : icu_length(pattern.size());
+    std::unique_ptr<URegularExpression, decltype(&uregex_close)> matcher(
+        uregex_open(expression.units.data(), pattern_length, options,
+                    &parse_error, &status), &uregex_close);
+    check_icu(status, "regex compilation");
+    require(matcher != nullptr, "regex compilation returned no matcher");
+    std::u16string expanded_storage;
+    if (flags.grapheme_dots) {
+        expanded_storage = grapheme_pattern(pattern, flags.comments, operation);
+        if (expanded_storage != pattern) {
+            UnicodeBuffer grapheme_expression(expanded_storage);
+            status = U_ZERO_ERROR;
+            matcher.reset(uregex_open(grapheme_expression.units.data(),
+                                      icu_length(expanded_storage.size()), options,
+                                      &parse_error, &status));
+            check_icu(status, "grapheme regex compilation");
+            require(matcher != nullptr, "grapheme regex compilation returned no matcher");
+        }
+    }
+    return matcher;
+}
+
+std::vector<Token> tokens_regex_impl(URegularExpression* matcher,
+                                     std::u16string_view input,
+                                     std::optional<std::size_t> max_splits,
+                                     bool retain, const Limits& limits, bool trim) {
+    Operation operation(limits);
+    std::vector<Token> result;
+    UnicodeBuffer subject(input);
+    UErrorCode status = U_ZERO_ERROR;
+    configure_regex(matcher, limits, operation, status);
+    check_icu(status, "regex configuration");
+    uregex_setText(matcher, subject.units.data(), icu_length(input.size()), &status);
+    check_icu(status, "regex configuration");
+    std::size_t cursor = 0;
+    std::size_t consumed = 0;
+    while (!max_splits || consumed < *max_splits) {
+        operation.check();
+        const UBool found = uregex_findNext(matcher, &status);
+        operation.check();
+        check_icu(status, "regex matching");
+        if (!found) break;
+        operation.candidate();
+        const std::int32_t start = uregex_start(matcher, 0, &status);
+        const std::int32_t end = uregex_end(matcher, 0, &status);
+        check_icu(status, "regex boundaries");
+        require(start >= 0 && end >= start &&
+                    static_cast<std::size_t>(start) >= cursor &&
+                    static_cast<std::size_t>(end) <= input.size(),
+                "invalid regex boundaries");
+        emit_token(result, operation, {cursor, static_cast<std::size_t>(start) - cursor},
+                   TokenKind::text);
+        if (retain) {
+            emit_token(result, operation, {static_cast<std::size_t>(start),
+                                           static_cast<std::size_t>(end - start)},
+                       TokenKind::delimiter);
+        }
+        cursor = static_cast<std::size_t>(end);
+        ++consumed;
+    }
+    emit_token(result, operation, {cursor, input.size() - cursor}, TokenKind::text);
+    if (trim) {
+        for (auto& token : result) {
+            if (token.kind != TokenKind::text) continue;
+            operation.check();
+            trim_unicode_spaces(input, token.span, operation);
+        }
+    }
+    return result;
+}
+
+std::vector<Match> matches_impl(URegularExpression* matcher,
+                                std::u16string_view input,
+                                std::optional<std::size_t> max_matches,
+                                const Limits& limits) {
+    Operation operation(limits);
+    std::vector<Match> result;
+    UnicodeBuffer subject(input);
+    UErrorCode status = U_ZERO_ERROR;
+    configure_regex(matcher, limits, operation, status);
+    check_icu(status, "regex configuration");
+    uregex_setText(matcher, subject.units.data(), icu_length(input.size()), &status);
+    check_icu(status, "regex configuration");
+    const int32_t group_count = uregex_groupCount(matcher, &status);
+    check_icu(status, "regex capture count");
+    while (!max_matches || result.size() < *max_matches) {
+        operation.check();
+        const UBool found = uregex_findNext(matcher, &status);
+        operation.check();
+        check_icu(status, "regex matching");
+        if (!found) break;
+        operation.candidate();
+        const std::int32_t start = uregex_start(matcher, 0, &status);
+        const std::int32_t end = uregex_end(matcher, 0, &status);
+        check_icu(status, "regex boundaries");
+        require(start >= 0 && end >= start &&
+                    static_cast<std::size_t>(end) <= input.size(),
+                "invalid regex boundaries");
+        Match match;
+        match.span = {static_cast<std::size_t>(start),
+                      static_cast<std::size_t>(end - start)};
+        operation.reserve_item();
+        operation.reserve_output(match.span.length);
+        for (int32_t group = 1; group <= group_count; ++group) {
+            const std::int32_t group_start = uregex_start(matcher, group, &status);
+            const std::int32_t group_end = uregex_end(matcher, group, &status);
+            if (status == U_REGEX_INVALID_STATE) {
+                status = U_ZERO_ERROR;
+                match.captures.push_back({false, {0, 0}});
+                operation.reserve_item();
+                continue;
+            }
+            check_icu(status, "regex capture boundaries");
+            if (group_start < 0 || group_end < group_start ||
+                static_cast<std::size_t>(group_end) > input.size()) {
+                match.captures.push_back({false, {0, 0}});
+                operation.reserve_item();
+                continue;
+            }
+            operation.reserve_item();
+            operation.reserve_output(static_cast<std::size_t>(group_end - group_start));
+            match.captures.push_back({true, {static_cast<std::size_t>(group_start),
+                                             static_cast<std::size_t>(group_end - group_start)}});
+        }
+        result.push_back(std::move(match));
+    }
+    return result;
+}
+
+} // namespace
+
+std::vector<Token> tokens_regex(std::u16string_view input,
+                                std::u16string_view pattern,
+                                RegexFlags flags,
+                                std::optional<std::size_t> max_splits,
+                                bool retain, const Limits& limits,
+                                bool trim_spaces) {
+    validate(limits, input);
+    validate_pattern(pattern.size(), limits);
+    Operation operation(limits);
+    operation.check();
+    auto matcher = open_regex(pattern, flags, limits, operation);
+    return tokens_regex_impl(matcher.get(), input, max_splits, retain, limits, trim_spaces);
+}
+
+std::vector<Token> tokens_graphemes(std::u16string_view input,
+                                    const Limits& limits, bool trim_spaces) {
+    const auto spans = graphemes(input, limits, trim_spaces);
+    Operation operation(limits);
+    std::vector<Token> result;
+    result.reserve(spans.size());
+    for (const auto& span : spans) {
+        emit_token(result, operation, span, TokenKind::text);
+    }
+    return result;
+}
+
+std::vector<Match> regex_matches(std::u16string_view input,
+                                 std::u16string_view pattern,
+                                 RegexFlags flags,
+                                 std::optional<std::size_t> max_matches,
+                                 const Limits& limits) {
+    validate(limits, input);
+    validate_pattern(pattern.size(), limits);
+    Operation operation(limits);
+    operation.check();
+    auto matcher = open_regex(pattern, flags, limits, operation);
+    return matches_impl(matcher.get(), input, max_matches, limits);
+}
+
+struct CompiledRegex::Impl {
+    std::u16string expanded;
+    std::uint32_t options = 0;
+    std::unique_ptr<URegularExpression, decltype(&uregex_close)> master{nullptr, &uregex_close};
+    mutable std::mutex mutex;
+
+    Impl(std::u16string pattern, RegexFlags flags, const Limits& limits) {
+        if (flags.case_insensitive) options |= UREGEX_CASE_INSENSITIVE;
+        if (flags.multiline) options |= UREGEX_MULTILINE;
+        if (flags.dot_all) options |= UREGEX_DOTALL;
+        if (flags.comments) options |= UREGEX_COMMENTS;
+        if (flags.unicode_words) options |= UREGEX_UWORD;
+        if (flags.unix_lines) options |= UREGEX_UNIX_LINES;
+        Operation operation(limits);
+        if (flags.grapheme_dots) {
+            expanded = grapheme_pattern(pattern, flags.comments, operation);
+        } else {
+            expanded = std::move(pattern);
+        }
+        UnicodeBuffer expression(expanded);
+        UErrorCode status = U_ZERO_ERROR;
+        UParseError parse_error{};
+        const std::int32_t length = expanded.empty() ? -1 : icu_length(expanded.size());
+        master.reset(uregex_open(expression.units.data(), length, options,
+                                 &parse_error, &status));
+        check_icu(status, "regex compilation");
+        require(master != nullptr, "regex compilation returned no matcher");
+        // Compile the expanded expression once; each call clones this master.
+    }
+};
+
+CompiledRegex::CompiledRegex(std::u16string pattern, RegexFlags flags, const Limits& limits) {
+    const Limits hard;
+    require(limits.max_pattern_units > 0 && limits.max_pattern_units <= hard.max_pattern_units,
+            "invalid pattern limit");
+    require(pattern.size() <= limits.max_pattern_units, "pattern limit exceeded");
+    (void)icu_length(pattern.size());
+    impl_ = std::make_shared<Impl>(std::move(pattern), flags, limits);
+}
+
+CompiledRegex::~CompiledRegex() = default;
+CompiledRegex::CompiledRegex(CompiledRegex&&) noexcept = default;
+CompiledRegex& CompiledRegex::operator=(CompiledRegex&&) noexcept = default;
+
+std::size_t CompiledRegex::pattern_units() const {
+    return impl_ ? impl_->expanded.size() : 0;
+}
+
+std::vector<Span> CompiledRegex::split(std::u16string_view input,
+                                       std::optional<std::size_t> max_splits,
+                                       const Limits& limits, bool trim_spaces) const {
+    validate(limits, input);
+    require(impl_ != nullptr, "empty compiled pattern");
+    Operation operation(limits);
+    operation.check();
+    std::unique_ptr<URegularExpression, decltype(&uregex_close)> matcher(nullptr, &uregex_close);
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        UErrorCode status = U_ZERO_ERROR;
+        matcher.reset(uregex_clone(impl_->master.get(), &status));
+        check_icu(status, "regex clone");
+        require(matcher != nullptr, "regex clone returned no matcher");
+    }
+    UnicodeBuffer subject(input);
+    UErrorCode status = U_ZERO_ERROR;
+    configure_regex(matcher.get(), limits, operation, status);
+    check_icu(status, "regex configuration");
+    uregex_setText(matcher.get(), subject.units.data(), icu_length(input.size()), &status);
+    check_icu(status, "regex configuration");
+    std::size_t cursor = 0;
+    std::size_t consumed = 0;
+    while (!max_splits || consumed < *max_splits) {
+        operation.check();
+        const UBool found = uregex_findNext(matcher.get(), &status);
+        operation.check();
+        check_icu(status, "regex matching");
+        if (!found) break;
+        operation.candidate();
+        const std::int32_t start = uregex_start(matcher.get(), 0, &status);
+        const std::int32_t end = uregex_end(matcher.get(), 0, &status);
+        check_icu(status, "regex boundaries");
+        require(start >= 0 && end >= start &&
+                    static_cast<std::size_t>(start) >= cursor &&
+                    static_cast<std::size_t>(end) <= input.size(),
+                "invalid regex boundaries");
+        operation.emit(cursor, static_cast<std::size_t>(start) - cursor);
+        cursor = static_cast<std::size_t>(end);
+        ++consumed;
+    }
+    operation.emit(cursor, input.size() - cursor);
+    if (trim_spaces) {
+        for (auto& span : operation.spans) {
+            operation.check();
+            trim_unicode_spaces(input, span, operation);
+        }
+    }
+    return std::move(operation.spans);
+}
+
+std::vector<Match> CompiledRegex::matches(std::u16string_view input,
+                                          std::optional<std::size_t> max_matches,
+                                          const Limits& limits) const {
+    validate(limits, input);
+    require(impl_ != nullptr, "empty compiled pattern");
+    Operation operation(limits);
+    operation.check();
+    std::unique_ptr<URegularExpression, decltype(&uregex_close)> matcher(nullptr, &uregex_close);
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        UErrorCode status = U_ZERO_ERROR;
+        matcher.reset(uregex_clone(impl_->master.get(), &status));
+        check_icu(status, "regex clone");
+        require(matcher != nullptr, "regex clone returned no matcher");
+    }
+    return matches_impl(matcher.get(), input, max_matches, limits);
 }
 
 } // namespace splitter

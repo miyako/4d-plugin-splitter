@@ -1,4 +1,6 @@
 #include "split.hpp"
+#include "csv.hpp"
+#include "segmentation.hpp"
 #include "icu_runtime.hpp"
 
 #include <atomic>
@@ -497,8 +499,185 @@ void limit_tests() {
     fields(u"a", splitter::regex(u"a", u"", {}, unlimited, limits), {u"", u"a", u""});
 }
 
+
+void toolkit_tests() {
+    // Lines
+    {
+        const auto result = splitter::lines(u"a\r\nb\nc\rd", defaults);
+        check(result.size() == 4, "line count");
+        check(result[0].span.start == 0 && result[0].span.length == 1, "line 1 span");
+        check(result[0].ending.start == 1 && result[0].ending.length == 2, "CRLF ending");
+        check(result[1].span.start == 3 && result[1].span.length == 1, "line 2 span");
+        check(result[1].ending.start == 4 && result[1].ending.length == 1, "LF ending");
+        check(result[2].span.start == 5 && result[2].span.length == 1, "line 3 span");
+        check(result[3].span.start == 7 && result[3].span.length == 1, "final line span");
+        const auto empty = splitter::lines(u"", defaults);
+        check(empty.size() == 1 && empty[0].span.length == 0, "empty input is one empty line");
+        const auto trailing = splitter::lines(u"a\n", defaults);
+        check(trailing.size() == 2 && trailing[1].span.length == 0, "trailing newline");
+    }
+    // Partition
+    {
+        const auto first = splitter::partition(u"a::b::c", u"::", false, defaults);
+        check(first.found && first.before.start == 0 && first.before.length == 1 &&
+                  first.separator.start == 1 && first.separator.length == 2 &&
+                  first.after.start == 3 && first.after.length == 4, "first partition");
+        const auto last = splitter::partition(u"a::b::c", u"::", true, defaults);
+        check(last.found && last.before.length == 4 && last.separator.start == 4 &&
+                  last.after.start == 6 && last.after.length == 1, "last partition");
+        const auto missing = splitter::partition(u"abc", u":", false, defaults);
+        check(!missing.found && missing.before.length == 3 &&
+                  missing.separator.length == 0 && missing.after.length == 0, "missing partition");
+        const auto empty_sep = splitter::partition(u"abc", u"", false, defaults);
+        check(!empty_sep.found && empty_sep.before.length == 3, "empty partition separator");
+    }
+    // Structured tokens
+    {
+        const auto split = splitter::tokens_literal(u"a,b,", u",", unlimited, true, defaults);
+        check(split.size() == 5, "retained literal token count");
+        check(split[0].kind == splitter::TokenKind::text && split[0].span.start == 0 &&
+                  split[1].kind == splitter::TokenKind::delimiter && split[1].span.start == 1 &&
+                  split[4].kind == splitter::TokenKind::text && split[4].span.length == 0,
+              "retained literal tokens");
+        const auto no_retain = splitter::tokens_literal(u"a,b,", u",", unlimited, false, defaults);
+        check(no_retain.size() == 3, "plain token count");
+        const auto list = splitter::tokens_literals(u"a::b:c", {u":", u"::"},
+                                                     unlimited, true, defaults);
+        check(list.size() == 5, "list token count");
+        const auto regex_tokens = splitter::tokens_regex(u"a1b", u"\\d", {}, unlimited,
+                                                           true, defaults);
+        check(regex_tokens.size() == 3 && regex_tokens[1].kind == splitter::TokenKind::delimiter &&
+                  regex_tokens[1].span.start == 1 && regex_tokens[1].span.length == 1,
+              "regex delimiter token");
+        const auto trimmed = splitter::tokens_regex(u" a ; b ", u";", {}, unlimited, true,
+                                                     defaults, true);
+        check(trimmed[0].span.start == 1 && trimmed[0].span.length == 1 &&
+                  trimmed[2].span.start == 5 && trimmed[2].span.length == 1,
+              "structured trim spans remain source based");
+    }
+    // Regex matches and captures
+    {
+        const auto matches = splitter::regex_matches(u"a1b22", u"(\\d)(x)?", {}, unlimited,
+                                                      defaults);
+        check(matches.size() == 3, "match count");
+        check(matches[0].span.start == 1 && matches[0].captures.size() == 2 &&
+                  matches[0].captures[0].matched && matches[0].captures[0].span.start == 1 &&
+                  !matches[0].captures[1].matched, "capture ordering and unmatched group");
+        const auto limited = splitter::regex_matches(u"a1b2", u"\\d", {}, 1, defaults);
+        check(limited.size() == 1, "match limit");
+        const auto zero = splitter::regex_matches(u"ab", u"", {}, unlimited, defaults);
+        check(zero.size() == 3 && zero[0].span.length == 0 && zero[1].span.start == 1 &&
+                  zero[2].span.start == 2, "zero-width matches");
+    }
+    // Compiled pattern reuse
+    {
+        const splitter::CompiledRegex pattern(u"[,;]", {}, defaults);
+        fields(u"a,b;c", pattern.split(u"a,b;c", unlimited, defaults), {u"a", u"b", u"c"});
+        const auto matches = pattern.matches(u"a,b;c", unlimited, defaults);
+        check(matches.size() == 2, "compiled match count");
+        error([&] { pattern.split(u"x", std::nullopt, [&] {
+            Limits low;
+            low.max_input_units = 0;
+            return low;
+        }()); }, "limit");
+        const splitter::CompiledRegex empty(u"", {}, defaults);
+        fields(u"ab", empty.split(u"ab", unlimited, defaults),
+               {u"", u"a", u"b", u""});
+    }
+    // Word and sentence segmentation
+    {
+        const auto words = splitter::words(u"Hello, world!", u"en", defaults);
+        check(words.size() == 5, "word segment count");
+        check(words[0].kind == splitter::SegmentKind::word &&
+                  words[1].kind == splitter::SegmentKind::punctuation &&
+                  words[2].kind == splitter::SegmentKind::whitespace &&
+                  words[4].kind == splitter::SegmentKind::punctuation,
+              "word segment kinds");
+        const auto sentences = splitter::sentences(u"One. Two!", u"en", defaults);
+        check(sentences.size() == 2, "sentence count");
+        check(splitter::words(u"", u"en", defaults).empty(), "empty word segments");
+        error([] { splitter::words(u"x", u"en;bad", defaults); }, "locale");
+    }
+    // Identifier splitting
+    {
+        const auto split = splitter::identifiers(u"customerOrderNumber", {}, defaults);
+        check(split.size() == 3 && split[0].length == 8 && split[1].length == 5 &&
+                  split[2].length == 6, "camel case identifier");
+        const auto acronym = splitter::identifiers(u"XMLHTTPRequest", {}, defaults);
+        check(acronym.size() == 2 &&
+                  std::u16string_view(u"XMLHTTPRequest").substr(acronym[0].start, acronym[0].length) == u"XMLHTTP" &&
+                  std::u16string_view(u"XMLHTTPRequest").substr(acronym[1].start, acronym[1].length) == u"Request",
+              "acronym boundary");
+        const auto digits = splitter::identifiers(u"HTTPServer2", {}, defaults);
+        check(digits.size() == 2 &&
+                  std::u16string_view(u"HTTPServer2").substr(digits[1].start, digits[1].length) == u"Server2",
+              "digits attach");
+        splitter::IdentifierOptions separate;
+        separate.separate_digits = true;
+        const auto separated = splitter::identifiers(u"HTTPServer2", separate, defaults);
+        check(separated.size() == 3 &&
+                  std::u16string_view(u"HTTPServer2").substr(separated[2].start, separated[2].length) == u"2",
+              "digits separate");
+        const auto separators = splitter::identifiers(u"foo_bar-baz", {}, defaults);
+        check(separators.size() == 3, "identifier separators");
+    }
+    // Strict CSV parsing, streaming and writing
+    {
+        const splitter::CsvDialect dialect;
+        const auto parsed = splitter::csv_parse(u"a,b\r\n\"c,d\",\"e\"\"f\"\r\n", dialect,
+                                                 defaults);
+        check(parsed.ok && parsed.records.size() == 2, "CSV record count");
+        check(parsed.records[0].fields.size() == 2 && parsed.records[0].fields[0] == u"a" &&
+                  parsed.records[1].fields[0] == u"c,d" && parsed.records[1].fields[1] == u"e\"f",
+              "CSV field contents");
+        check(splitter::csv_parse(u"", dialect, defaults).records.empty(), "empty CSV file");
+        const auto blank = splitter::csv_parse(u"\n", dialect, defaults);
+        check(blank.ok && blank.records.size() == 1 && blank.records[0].fields.size() == 1 &&
+                  blank.records[0].fields[0].empty(), "blank CSV record");
+        const auto multiline = splitter::csv_parse(u"\"a\nb\",c\r\nd,e", dialect, defaults);
+        check(multiline.ok && multiline.records.size() == 2 &&
+                  multiline.records[0].fields[0] == u"a\nb", "quoted multiline CSV field");
+        const auto malformed = splitter::csv_parse(u"\"a\"x,b", dialect, defaults);
+        check(!malformed.ok && malformed.error.has_value() &&
+                  malformed.error->record == 0 && malformed.error->offset == 3,
+              "CSV malformed location");
+        const auto unterminated = splitter::csv_parse(u"\"abc", dialect, defaults);
+        check(!unterminated.ok && unterminated.error.has_value(), "unterminated CSV quote");
+        // Every possible chunk boundary, including inside CRLF and quotes.
+        const std::u16string source = u"a,b\r\n\"c,d\",\"e\"\"f\"\nlast,row";
+        for (std::size_t split_at = 0; split_at <= source.size(); ++split_at) {
+            splitter::CsvReader reader(dialect, defaults);
+            std::vector<splitter::CsvRecord> records;
+            auto first = reader.feed(source.substr(0, split_at));
+            auto second = reader.feed(source.substr(split_at));
+            auto final = reader.finish();
+            check(!first.error && !second.error && !final.error, "CSV chunk failure");
+            records.insert(records.end(), std::make_move_iterator(first.records.begin()),
+                           std::make_move_iterator(first.records.end()));
+            records.insert(records.end(), std::make_move_iterator(second.records.begin()),
+                           std::make_move_iterator(second.records.end()));
+            records.insert(records.end(), std::make_move_iterator(final.records.begin()),
+                           std::make_move_iterator(final.records.end()));
+            check(records.size() == 3 && records[1].fields[0] == u"c,d" &&
+                      records[1].fields[1] == u"e\"f" && records[2].fields[1] == u"row",
+                  "CSV chunk boundary independence");
+        }
+        const std::vector<std::vector<std::u16string>> rows = {
+            {u"a", u"b,c"}, {u" say \"hi\" ", u""}
+        };
+        const auto output = splitter::csv_write(rows, dialect, splitter::CsvNewline::crlf,
+                                                 false, defaults);
+        check(output == u"a,\"b,c\"\r\n\" say \"\"hi\"\" \",\r\n", "CSV writer quoting");
+        const auto protected_output = splitter::csv_write({{u"=1+1"}}, dialect,
+                                                          splitter::CsvNewline::lf, true,
+                                                          defaults);
+        check(protected_output == u"'=1+1\n", "CSV formula protection");
+    }
+}
+
 void thread_tests() {
     constexpr std::size_t workers = 8;
+    const splitter::CompiledRegex shared_pattern(u"[,;|]", {}, defaults);
     std::atomic<bool> start{false};
     std::vector<std::exception_ptr> failures(workers);
     std::vector<std::thread> threads;
@@ -515,6 +694,11 @@ void thread_tests() {
                     for (std::size_t iteration = 0; iteration < 64; ++iteration) {
                         fields(source, splitter::regex(source, u"[,;|]", {}, unlimited, defaults),
                                {id, u"😀", u"e\u0301", u"👩‍💻"});
+                        fields(source, shared_pattern.split(source, unlimited, defaults),
+                               {id, u"😀", u"e\u0301", u"👩‍💻"});
+                        if (shared_pattern.matches(source, unlimited, defaults).size() != 3) {
+                            throw splitter::Error("concurrent compiled match count");
+                        }
                         fields(clusters, splitter::graphemes(clusters, defaults),
                                {u"e\u0301", u"👩‍💻", u"👍🏽", u"🇯🇵", u"\r\n", id});
                         RegexFlags flags;
@@ -567,6 +751,7 @@ int main(int argc, char** argv) {
         grapheme_regex_trim_tests();
         grapheme_tests();
         limit_tests();
+        toolkit_tests();
         thread_tests();
         std::cout << "split_tests: " << checks.load() << " checks passed\n";
         return 0;

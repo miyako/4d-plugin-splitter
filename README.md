@@ -5,8 +5,10 @@ English | [日本語](README.ja.md)
 Native 4D text toolkit in [`miyako/4d-plugin-splitter`](https://github.com/miyako/4d-plugin-splitter).
 M1 (the first implementation milestone, not Apple M1) implements
 native-compatible literal splitting, literal separator lists,
-bounded ICU regular-expression splitting, and opt-in extended grapheme clusters.
-CSV/TSV and the remaining toolkit are follow-on milestones, **not implemented APIs**.
+bounded ICU regular-expression splitting, opt-in extended grapheme clusters,
+and the issue #3–#9 follow-on toolkit: structured tokens, regex scan/extract,
+lines, partition, locale-aware words/sentences, identifiers, strict CSV/TSV,
+reusable compiled patterns and bounded batch splitting.
 
 Splitter is [MIT licensed](LICENSE). Distributed bundles include the project
 license together with the complete ICU/data and 4D Plug-in SDK notices under
@@ -61,7 +63,8 @@ the clean test fixture does not establish uniqueness in arbitrary installations.
 
 ## API
 
-Manifest: **`Split_string_Ex(&T;&T;&L;&J):C`**.
+Manifest command 1: **`Split_string_Ex(&T;&T;&L;&J):C`**. The follow-on
+commands are listed under [Toolkit commands](#toolkit-commands).
 
 ```4d
 $parts:=Split_string_Ex($text; $separator)
@@ -247,6 +250,192 @@ Internal spans are zero-based UTF-16 ranges, translated to the observed host's
 one-based `Substring` positions. M1 does not expose token offsets. Code units,
 code points and grapheme clusters are not interchangeable.
 
+## Toolkit commands
+
+The follow-on toolkit is implemented as separate commands so the existing
+`Split_string_Ex` behavior and ABI stay unchanged. All new commands return
+**Null** (or `0` for a Longint handle) on failure, with no last-error state.
+Every command validates unknown option keys; numeric ceilings can only be
+lowered from the values in [Resource controls](#resource-controls).
+
+**Position convention:** every `start` and `length` returned by these commands
+is a zero-based **UTF-16 code-unit** range in the *original* input, even when
+trimming, filtering, grapheme mode or separators change the returned text.
+Convert to the host's one-based `Substring` positions by adding 1. `length` is
+the number of UTF-16 units, not code points or graphemes. A Text itself remains
+valid on its own; `start`/`length` are optional provenance.
+
+The manifest adds, in this order:
+
+```text
+Split_lines(&T;&J):C
+Split_partition(&T;&T;&L;&J):J
+Split_tokens(&T;&T;&L;&J):C
+Split_regex_scan(&T;&T;&J):C
+Split_regex_extract(&T;&T;&J):C
+Split_words(&T;&T;&J):C
+Split_sentences(&T;&T;&J):C
+Split_identifiers(&T;&J):C
+Split_csv_parse(&T;&J):J
+Split_csv_write(&C;&J):T
+Split_csv_reader_open(&J):L
+Split_csv_reader_feed(&L;&T):J
+Split_csv_reader_finish(&L):J
+Split_csv_reader_dispose(&L):L
+Split_pattern_compile(&T;&J):L
+Split_pattern_dispose(&L):L
+Split_pattern_split(&L;&T;&J):C
+Split_pattern_scan(&L;&T;&J):C
+Split_batch(&C;&T;&L;&J):C
+```
+
+### Lines and partition
+
+```4d
+$lines:=Split_lines($text; {structured: True})
+// object: {text, start, length, ending, endingStart, endingLength}
+
+$part:=Split_partition($text; "::"; 1) // 1 = last; 0 = first
+// object: {found, before, separator, after,
+//          beforeStart, beforeLength,
+//          separatorStart, separatorLength,
+//          afterStart, afterLength}
+```
+
+`Split_lines` recognizes CRLF, LF and CR. An empty input is one empty line; a
+trailing newline produces a final empty line. By default it returns a Collection
+of Text; `structured:true` returns objects whose `ending` is `"\r\n"`, `"\n"`,
+`"\r"` or `""`. A missing separator in `Split_partition` returns
+`found:false` with the whole input in `before` and empty separator/after.
+An empty separator is treated as not found. `last` is a Longint flag.
+
+### Structured tokens, regex scan and extract
+
+`Split_tokens` has the same literal/literal-list/regex/grapheme mode selection
+and options as `Split_string_Ex` (mode bits in the third argument, options in
+the fourth), plus `retainSeparators`. It returns objects:
+
+```text
+{kind: "text" | "delimiter", text, start, length}
+```
+
+With `retainSeparators:true`, literal, list and regex delimiters are emitted as
+`"delimiter"` tokens and all other fragments as `"text"` tokens. In grapheme
+mode the collection contains one `"text"` token per extended grapheme cluster;
+there are no delimiter tokens. `maxSplits` leaves the remainder as the final
+text token.
+
+```4d
+$tokens:=Split_tokens($text; ","; 0; {retainSeparators: True})
+$matches:=Split_regex_scan($text; "(\\d+)(x)?"; {maxMatches: 100})
+// match: {text, start, length, groups: [
+//   {matched: true|false, text, start, length}, ... ]}
+
+$captures:=Split_regex_extract($text; "(\\d+)"; {group: 1})
+```
+
+`Split_regex_scan` returns all non-overlapping matches. `groups` contains each
+capture group in source order; an unmatched group has `matched:false` and a
+zero span at 0. `Split_regex_extract` returns matched text by default (`group:0`)
+or the requested capture group as a Collection of Text; an unmatched capture
+becomes an empty string. `regexFlags` has the same Boolean keys as
+`Split_string_Ex`, and `limits`, `maxMatches` are supported. A requested group
+that does not exist fails the call.
+
+### Words, sentences and identifiers
+
+```4d
+$words:=Split_words($text; "en"; {structured: True})
+$sentences:=Split_sentences($text; "en") // Collection of Text by default
+$ids:=Split_identifiers($text; {separateDigits: True})
+```
+
+Word and sentence segmentation uses the bundled ICU 79.1 break iterator for
+the supplied locale; an empty locale means root. Punctuation and whitespace
+are not discarded: words returns `word`, `number`, `punctuation`, `whitespace`
+and `other` segment objects when `structured:true`; sentences returns all
+sentence segments (including their terminal punctuation and trailing
+whitespace). Empty input returns an empty Collection.
+
+`Split_identifiers` splits on characters that are not letters, numbers or
+marks, at lower-to-upper transitions, and at the acronym boundary between an
+upper-case run and a following word (`XMLHTTPRequest` → `XMLHTTP`, `Request`).
+Digits remain attached unless `separateDigits:true`, which splits digit runs
+from letters. Uncased scripts are not split at artificial case boundaries.
+`structured:true` returns `{text, start, length}` objects.
+
+### Strict CSV/TSV
+
+The CSV API is text-preserving and strict. Dialect options are one-character
+`delimiter` (default `,`), `quote` (default `"`) and optional `escape`
+(empty by default; a doubled quote is always accepted). Use `delimiter: Char(9)`
+for TSV. There is no implicit type conversion.
+
+```4d
+$parsed:=Split_csv_parse($text; {header: True})
+// {ok, header: Collection|Null, rows: Collection of rows,
+//  records: Collection of {fields, start, length, record},
+//  error: Null|{record, field, offset, message}}
+
+$csv:=Split_csv_write($rows; {newline: "crlf"; formulaProtection: True})
+// $rows is a Collection of Collections of Text
+```
+
+`Split_csv_parse` accepts the dialect, `header` and `limits` options. `ok:true`
+has an empty error; malformed input returns `ok:false` and the record, field and
+UTF-16 offset of the first error. Quoted delimiters and newlines are preserved;
+a trailing newline does not create an extra record; an empty blank line is one
+empty field. `Split_csv_write` accepts `delimiter`, `quote`, `escape`, `newline`
+(`"lf"`, `"crlf"` or `"cr"`), `formulaProtection` and `limits`. It quotes when
+needed, doubles quotes and terminates every record with the chosen newline.
+With opt-in `formulaProtection:true`, fields beginning with `=`, `+`, `-`, `@`,
+a tab or CR are prefixed with an apostrophe.
+
+Incremental reading uses an opaque positive Longint handle from a bounded
+thread-safe registry (at most 256 live handles; stale, forged or double-disposed
+handles fail):
+
+```4d
+$h:=Split_csv_reader_open({delimiter: ","})
+$part:=Split_csv_reader_feed($h; $chunk) // {records, done, error}
+$part:=Split_csv_reader_finish($h)       // final flush; done:true
+$released:=Split_csv_reader_dispose($h)  // 1 if released, 0 otherwise
+```
+
+`feed` returns only records completed during that call; `finish` returns the
+remaining complete record and never invents a record after an empty chunk.
+Chunk boundaries may fall inside CRLF, quoted fields or doubled quotes. The
+handle registry is process-wide for the plug-in, not a thread-local or
+unbounded cache, and handles are not automatically disposed after a call.
+
+### Reusable compiled patterns and batch splitting
+
+```4d
+$p:=Split_pattern_compile("(\\d+)"; {regexFlags: {caseInsensitive: True}})
+$parts:=Split_pattern_split($p; $text; {maxSplits: 10; trimSpaces: True})
+$matches:=Split_pattern_scan($p; $text; {maxMatches: 100})
+Split_pattern_dispose($p)
+```
+
+Compiled patterns are immutable and reused across calls; each call clones the
+compiled matcher so concurrent calls do not share mutable ICU state. Handles use
+the same bounded thread-safe registry and positive Longint convention as CSV
+readers. `Split_pattern_split` accepts `limits`, `maxSplits` and `trimSpaces`;
+`Split_pattern_scan` accepts `limits` and `maxMatches`. `graphemeDots` can be set
+at compilation time for grapheme-aware wildcard dots.
+
+`Split_batch($inputs; $pattern; $flags; $options)` splits a Collection of Text
+inputs with one regex pattern. `flags` may be `0` or `sk mode regex`; other
+modes are rejected. The result is aligned with the inputs: each successful
+item is a Collection of Text fields, and input items that are not Text or fail
+the pattern/input limits become Null elements. Aggregate item, output and
+operation-budget failures fail the whole call instead of becoming Null.
+
+All toolkit commands contain `splitter::Error`, `std::exception` and unknown
+exceptions at the plug-in boundary. ICU is required only for regex,
+segmentation and CSV operations that need it; missing ICU data fails those
+calls with Null/0. See [Resource controls](#resource-controls) for ceilings.
+
 ## Resource controls
 
 Limits can only be lowered; all are positive integers.
@@ -288,6 +477,8 @@ python3 scripts/package.py --build-dir build/universal --output dist/Splitter-ma
 python3 scripts/unpack.py dist/Splitter-macos-universal.zip build/unpacked
 python3 scripts/test_m1.py --tool4d /path/to/tool4d.app/Contents/MacOS/tool4d \
   --plugin build/unpacked/Splitter.bundle --report build/host-report.json
+python3 scripts/test_toolkit.py --tool4d /path/to/tool4d.app/Contents/MacOS/tool4d \
+  --plugin build/unpacked/Splitter.bundle --report build/toolkit-host-report.json
 ```
 
 On a 4D 21+ host, add `--preemptive` to require the compiled eight-process
@@ -445,14 +636,16 @@ not invoke the host handler. Historical probes are opt-in with
 `-DSPLITTER_BUILD_PROBES=ON` and build separately under `build/probes/`; they are
 never registered in the production bundle.
 
-## Follow-on toolkit
+## Toolkit verification scope
 
-Next milestones preserve the agreed scope: structured positions and retained
-delimiters/captures; lines with CRLF/LF/CR and final-empty policy;
-partition/rpartition and scan/extract; strict incremental CSV/TSV **read and
-write**, text-preserving fields, explicit dialect/header settings and opt-in
-formula protection; locale-aware words/sentences and documented identifier
-rules; reusable compiled patterns and batch APIs with bounded, lifetime-safe
-handles. CSV library licensing and detailed CSV diagnostics remain decisions
-for that milestone. No stemming, implicit type coercion, performance,
-release-readiness or unexecuted-platform claim is made.
+The toolkit commands above are implemented and covered by the native core test
+suite (including malformed CSV, every split point in a chunked stream, compiled
+patterns and concurrent calls) and by `scripts/test_toolkit.py`. The latter runs
+20 assertions in both interpreted and compiled modes on a real 4D host and also
+checks the existing `Split_string_Ex` suite through `scripts/test_m1.py`.
+
+This work was validated locally on macOS arm64 with tool4d 21.3 LTS;
+the new host fixture passed source and compiled execution for every command.
+It was not possible to execute the new toolkit on Windows x64, native Intel,
+4D 20.7 or in an eight-process preemptive stress run in this environment. No
+release-readiness, performance or unexecuted-platform claim is made.

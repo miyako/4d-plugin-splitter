@@ -5,8 +5,10 @@
 [`miyako/4d-plugin-splitter`](https://github.com/miyako/4d-plugin-splitter) で開発している、4D 用のネイティブなテキスト処理ツールキットです。
 M1（最初の実装マイルストーンの意味で、Apple M1 とは無関係）では、
 ネイティブ互換のリテラル分割、リテラル区切り文字リスト、
-リソース上限付きの ICU 正規表現分割、オプトイン方式の拡張書記素クラスタ分割を実装しています。
-CSV/TSV やその他のツールキット機能は今後のマイルストーンで扱う予定であり、**実装済みの API ではありません**。
+リソース上限付きの ICU 正規表現分割、オプトイン方式の拡張書記素クラスタ分割に加え、
+issue #3〜#9 のツールキット（構造化トークン、正規表現の scan/extract、行分割、partition、
+ロケール対応の単語/文分割、識別子分割、厳密な CSV/TSV、再利用可能なコンパイル済みパターンと
+上限付きバッチ分割）を実装しています。
 
 Splitter は [MIT ライセンス](LICENSE) です。配布バンドルには、プロジェクトのライセンスに加えて、
 ICU/データおよび 4D Plug-in SDK の完全なライセンス表記が
@@ -244,6 +246,75 @@ ASCII や Unicode の空白を推測して近似しているわけではあり�
 変換されます。M1 ではトークンの位置情報は公開していません。コード単位、
 コードポイント、書記素クラスタは互換ではありません。
 
+## ツールキットコマンド
+
+既存の `Split_string_Ex` の動作と ABI を変えないため、追加機能は別コマンドにしています。
+新しいコマンドは失敗時に **Null**（Longint ハンドルなら `0`）を返し、last-error 状態は持ちません。
+未知のオプションキーは検証され、数値上限は「リソース制御」の値から引き下げる方向にのみ指定できます。
+
+返される `start`/`length` は、トリミング・フィルター・書記素モード・区切り文字の有無にかかわらず、
+**元の入力に対する 0 始まりの UTF-16 コード単位**です。4D の 1 始まりの `Substring` 位置へは
+1 を足して変換します。`length` はコードポイントや書記素の数ではなく UTF-16 単位の数です。
+
+マニフェストには次のコマンドがこの順で追加されています。
+
+```text
+Split_lines(&T;&J):C
+Split_partition(&T;&T;&L;&J):J
+Split_tokens(&T;&T;&L;&J):C
+Split_regex_scan(&T;&T;&J):C
+Split_regex_extract(&T;&T;&J):C
+Split_words(&T;&T;&J):C
+Split_sentences(&T;&T;&J):C
+Split_identifiers(&T;&J):C
+Split_csv_parse(&T;&J):J
+Split_csv_write(&C;&J):T
+Split_csv_reader_open(&J):L
+Split_csv_reader_feed(&L;&T):J
+Split_csv_reader_finish(&L):J
+Split_csv_reader_dispose(&L):L
+Split_pattern_compile(&T;&J):L
+Split_pattern_dispose(&L):L
+Split_pattern_split(&L;&T;&J):C
+Split_pattern_scan(&L;&T;&J):C
+Split_batch(&C;&T;&L;&J):C
+```
+
+- `Split_lines` は CRLF/LF/CR を認識します。空入力は空行 1 つ、末尾改行は最後の空行になります。
+  既定では Text の Collection、`structured:true` では
+  `{text,start,length,ending,endingStart,endingLength}` を返します。
+- `Split_partition($text;$separator;$last)` は
+  `{found,before,separator,after,...Start,...Length}` を返します。`$last` が 0 なら最初、
+  非 0 なら最後の区切りです。
+- `Split_tokens` は `Split_string_Ex` と同じモード・オプションに `retainSeparators` を加え、
+  `{kind:"text"|"delimiter",text,start,length}` を返します。書記素モードでは区切りトークンは
+  なく、1 書記素クラスタごとに `text` トークンを返します。
+- `Split_regex_scan` は `{text,start,length,groups:[{matched,text,start,length},...]}` を返します。
+  `Split_regex_extract` は既定でマッチ全体、`group` 指定でキャプチャを Text の Collection として返し、
+  未マッチのキャプチャは空文字になります。
+- `Split_words`/`Split_sentences` は同梱 ICU 79.1 のロケール対応 break iterator を使います。
+  句読点や空白も破棄しません。単語は `structured:true` で `kind`（word/number/punctuation/
+  whitespace/other）を持ちます。空入力は空の Collection です。
+- `Split_identifiers` は非英数字・記号で分割し、小文字→大文字、略語の大文字連続→単語の境界で
+  分割します。数字は既定で直前の語に付き、`separateDigits:true` で数字列を分離します。
+- `Split_csv_parse` は `{ok,header,rows,records,error}` を返します。CSV 方言は 1 文字の
+  `delimiter`/`quote` と任意の `escape` で、TSV は `delimiter: Char(9)` です。
+  不正入力は `ok=false` と最初のエラーの record/field/UTF-16 offset を返します。
+  `Split_csv_write` は `newline`（lf/crlf/cr）とオプトインの `formulaProtection` に対応します。
+- `Split_csv_reader_open` は上限 256 のスレッドセーフなレジストリから正の Longint ハンドルを返します。
+  `feed` はその呼び出しで完成したレコードだけを返し、`finish` は残りを返します。
+  CRLF・引用符・二重引用符の途中のチャンク境界も処理します。古い/偽造/二重解放の
+  ハンドルは失敗します。
+- `Split_pattern_compile` は不変のコンパイル済みパターンを返し、呼び出しごとに複製して
+  スレッド間で可変 ICU 状態を共有しません。`Split_pattern_dispose` で解放します。
+  `Split_pattern_split`/`Split_pattern_scan`、および Collection を一括処理する
+  `Split_batch`（0 または `sk mode regex` のフラグ）を提供します。バッチの要素単位の失敗は
+  Null 要素、集計上限や時間予算の失敗は呼び出し全体の失敗になります。
+
+ローカルでは macOS arm64 の tool4d 21.3 LTS で全コマンドのソース実行とコンパイル実行を
+確認しました。Windows x64、ネイティブ Intel、4D 20.7、8 プロセスのプリエンプティブ実行は
+この環境では未実行です。すべてのプラットフォームでの動作を主張するものではありません。
+
 ## リソース制御
 
 上限は引き下げることしかできません。いずれも正の整数です。
@@ -284,6 +355,8 @@ python3 scripts/package.py --build-dir build/universal --output dist/Splitter-ma
 python3 scripts/unpack.py dist/Splitter-macos-universal.zip build/unpacked
 python3 scripts/test_m1.py --tool4d /path/to/tool4d.app/Contents/MacOS/tool4d \
   --plugin build/unpacked/Splitter.bundle --report build/host-report.json
+python3 scripts/test_toolkit.py --tool4d /path/to/tool4d.app/Contents/MacOS/tool4d \
+  --plugin build/unpacked/Splitter.bundle --report build/toolkit-host-report.json
 ```
 
 4D 21 以降のホストでは `--preemptive` を付けると、コンパイル済みの 8 プロセスでのストレステストと、
@@ -436,15 +509,3 @@ Variant の省略は失敗する、型指定した Longint と Object の省略�
 SDK のアサーションはホストのハンドラーを呼び出さない、というものです。過去の調査用プローブは
 `-DSPLITTER_BUILD_PROBES=ON` で有効にした場合のみ `build/probes/` に別途ビルドされ、
 本番のバンドルに登録されることはありません。
-
-## 今後のツールキット
-
-次のマイルストーンでも、合意済みの範囲を維持します：構造化された位置情報と、区切り文字/キャプチャの保持。
-CRLF/LF/CR に対応した行分割と、末尾の空行の扱い。
-partition/rpartition と scan/extract。厳密でインクリメンタルな CSV/TSV の**読み込みと
-書き出し**、テキストを保持するフィールド、明示的な方言/ヘッダー設定、オプトイン方式の
-数式インジェクション対策。ロケールに応じた単語/文の分割と、ドキュメント化された識別子の
-規則。再利用可能なコンパイル済みパターンと、上限付きでライフタイムが安全なハンドルを使うバッチ API。
-CSV ライブラリのライセンスや CSV の詳細な診断情報については、そのマイルストーンで決定します。
-ステミング、暗黙の型変換、パフォーマンス、リリースの準備状況、
-実行していないプラットフォームでの動作については、一切主張しません。
