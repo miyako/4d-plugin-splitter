@@ -4,7 +4,7 @@ English | [日本語](README.ja.md)
 
 Native 4D text toolkit in [`miyako/4d-plugin-splitter`](https://github.com/miyako/4d-plugin-splitter).
 M1 (the first implementation milestone, not Apple M1) implements
-exact UTF-16 literal splitting, literal separator lists,
+native-compatible literal splitting, literal separator lists,
 bounded ICU regular-expression splitting, opt-in extended grapheme clusters,
 and the issue #3–#9 follow-on toolkit: structured tokens, regex scan/extract,
 lines, partition, locale-aware words/sentences, identifiers, strict CSV/TSV,
@@ -74,15 +74,21 @@ $parts:=Split_string_Ex($text; $pattern; sk mode regex)
 $parts:=Split_string_Ex($text; ""; sk mode graphemes)
 ```
 
-Without mode bits, the first three arguments use literal matching **within the
-documented resource limits**. Text separators are whole literal strings, not
-patterns or character lists. Matching is an exact UTF-16 code-unit comparison:
-it does not fold case, normalize, or apply locale collation. For example,
-`Split_string_Ex("XsXs"; "S")` returns `["XsXs"]`, not two fields. Use regex
-mode with explicit `caseInsensitive: True` when case-insensitive matching is
-needed. Native trimming, empty-field, and flag behavior remains unchanged:
-`sk ignore empty strings` = 1, `sk trim spaces` = 2, both = 3. An empty
-separator retains the native UTF-16 code-unit behavior, not grapheme splitting.
+Without mode bits, literal calls without `maxSplits` are delegated to the host's
+native `Split string` command after resource pre-checks **within the documented
+limits**. They therefore retain native matching, trimming, empty-field, and
+flag behavior, including native case-insensitive lookup. For example,
+`Split_string_Ex("XsXs"; "S")` returns `["X","X",""]`, just like native
+`Split string`. An empty separator retains native UTF-16 code-unit behavior, not
+grapheme splitting. Native flags remain unchanged:
+`sk ignore empty strings` = 1, `sk trim spaces` = 2, both = 3.
+
+The extension paths use exact UTF-16 code-unit comparison rather than native
+lookup: literal-list mode and literal mode with `maxSplits` do not fold case,
+normalize, or apply locale collation. For example,
+`Split_string_Ex("XsXs"; "S"; 0; {maxSplits: 10})` returns `["XsXs"]`.
+Regex mode is also case-sensitive by default; set `caseInsensitive: True` in
+`regexFlags` for case-insensitive regex matching.
 
 Custom constants `sk mode regex` = 4 and `sk mode graphemes` = 8 select
 extended modes in the third argument. Add them to native flags, for example
@@ -210,8 +216,10 @@ Split_string_Ex("a@example.com;b@example.com,c@example.com"; "[;,]"; sk mode reg
 Split_string_Ex($text; ""; 0; {separators: New collection(" "; "-")})
 ```
 
-`Split_tokens` returns the same splits with `start`/`length` provenance and can
-retain the separators when `retainSeparators: True` is set.
+Literal-list mode and literal splitting with `maxSplits` use exact code-unit
+comparison. Regex mode is case-sensitive unless `regexFlags.caseInsensitive` is
+true. `Split_tokens` returns the same splits with `start`/`length` provenance
+and can retain the separators when `retainSeparators: True` is set.
 
 An empty pattern and other zero-width matches progress safely by Unicode code
 point while a separate output cursor preserves source data. Leading/trailing

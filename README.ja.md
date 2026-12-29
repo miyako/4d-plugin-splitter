@@ -4,7 +4,7 @@
 
 [`miyako/4d-plugin-splitter`](https://github.com/miyako/4d-plugin-splitter) で開発している、4D 用のネイティブなテキスト処理ツールキットです。
 M1（最初の実装マイルストーンの意味で、Apple M1 とは無関係）では、
-UTF-16 完全一致のリテラル分割、リテラル区切り文字リスト、
+ネイティブ互換のリテラル分割、リテラル区切り文字リスト、
 リソース上限付きの ICU 正規表現分割、オプトイン方式の拡張書記素クラスタ分割に加え、
 issue #3〜#9 のツールキット（構造化トークン、正規表現の scan/extract、行分割、partition、
 ロケール対応の単語/文分割、識別子分割、厳密な CSV/TSV、再利用可能なコンパイル済みパターンと
@@ -72,15 +72,21 @@ $parts:=Split_string_Ex($text; $pattern; sk mode regex)
 $parts:=Split_string_Ex($text; ""; sk mode graphemes)
 ```
 
-モードビットを指定しなければ、最初の 3 つの引数は、**ドキュメントに記載したリソース上限の範囲内で**
-リテラル照合を行います。テキストの区切り文字は文字列全体としてリテラルに扱われ、
-パターンや文字の集合としては解釈されません。照合は UTF-16 コード単位の完全一致で、
-大文字小文字の畳み込み、正規化、ロケール照合は行いません。たとえば
-`Split_string_Ex("XsXs"; "S")` は 2 フィールドではなく `["XsXs"]` を返します。
-大文字小文字を無視した照合が必要な場合は、正規表現モードで `caseInsensitive: True` を明示します。
-ネイティブの空白除去・空フィールド・フラグの動作は変わりません：
-`sk ignore empty strings` = 1、`sk trim spaces` = 2、両方で 3。空の区切り文字は
-書記素分割ではなく、ネイティブの UTF-16 コード単位での分割になります。
+モードビットを指定せず `maxSplits` も指定しないリテラル呼び出しは、
+**ドキュメントに記載したリソース上限の範囲内**で、リソース事前チェック後にホストの
+ネイティブ `Split string` コマンドへ委譲されます。そのためネイティブの照合、空白除去、
+空フィールド、フラグの動作を維持し、ネイティブの大文字小文字を区別しない照合もそのまま使われます。
+たとえば `Split_string_Ex("XsXs"; "S")` はネイティブ `Split string` と同じく
+`["X","X",""]` を返します。空の区切り文字は書記素分割ではなく、ネイティブの
+UTF-16 コード単位での分割になります。ネイティブのフラグは変わりません：
+`sk ignore empty strings` = 1、`sk trim spaces` = 2、両方で 3。
+
+拡張パスはネイティブ照合ではなく UTF-16 コード単位の完全一致を使います。
+リテラルリストモードと `maxSplits` 付きのリテラルモードは、大文字小文字の畳み込み、
+正規化、ロケール照合を行いません。たとえば
+`Split_string_Ex("XsXs"; "S"; 0; {maxSplits: 10})` は `["XsXs"]` を返します。
+正規表現モードも既定では大文字小文字を区別し、区別しない照合には
+`regexFlags` で `caseInsensitive: True` を指定します。
 
 独自定数 `sk mode regex` = 4 と `sk mode graphemes` = 8 を第 3 引数に指定すると、
 拡張モードを選択できます。ネイティブのフラグに足して使います。例：
@@ -207,6 +213,8 @@ Split_string_Ex("a@example.com;b@example.com,c@example.com"; "[;,]"; sk mode reg
 Split_string_Ex($text; ""; 0; {separators: New collection(" "; "-")})
 ```
 
+リテラルリストモードと `maxSplits` 付きのリテラルモードは UTF-16 コード単位の完全一致を使います。
+正規表現モードは `regexFlags.caseInsensitive` が true でない限り、大文字小文字を区別します。
 `Split_tokens` でも同じ分割結果を取得でき、`retainSeparators: True` を指定すると
 区切り文字も `start`/`length` 付きで保持できます。
 
