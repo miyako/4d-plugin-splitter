@@ -4,7 +4,7 @@ English | [日本語](README.ja.md)
 
 Native 4D text toolkit in [`miyako/4d-plugin-splitter`](https://github.com/miyako/4d-plugin-splitter).
 M1 (the first implementation milestone, not Apple M1) implements
-native-compatible literal splitting, literal separator lists,
+exact UTF-16 literal splitting, literal separator lists,
 bounded ICU regular-expression splitting, opt-in extended grapheme clusters,
 and the issue #3–#9 follow-on toolkit: structured tokens, regex scan/extract,
 lines, partition, locale-aware words/sentences, identifiers, strict CSV/TSV,
@@ -74,11 +74,15 @@ $parts:=Split_string_Ex($text; $pattern; sk mode regex)
 $parts:=Split_string_Ex($text; ""; sk mode graphemes)
 ```
 
-Without mode bits, the first three arguments preserve native `Split string` semantics **within the
+Without mode bits, the first three arguments use literal matching **within the
 documented resource limits**. Text separators are whole literal strings, not
-patterns or character lists. An empty separator retains native UTF-16 code-unit
-behavior, not grapheme splitting. Native flags remain unchanged:
-`sk ignore empty strings` = 1, `sk trim spaces` = 2, both = 3.
+patterns or character lists. Matching is an exact UTF-16 code-unit comparison:
+it does not fold case, normalize, or apply locale collation. For example,
+`Split_string_Ex("XsXs"; "S")` returns `["XsXs"]`, not two fields. Use regex
+mode with explicit `caseInsensitive: True` when case-insensitive matching is
+needed. Native trimming, empty-field, and flag behavior remains unchanged:
+`sk ignore empty strings` = 1, `sk trim spaces` = 2, both = 3. An empty
+separator retains the native UTF-16 code-unit behavior, not grapheme splitting.
 
 Custom constants `sk mode regex` = 4 and `sk mode graphemes` = 8 select
 extended modes in the third argument. Add them to native flags, for example
@@ -176,7 +180,38 @@ $tokens:=Split_string_Ex("Bois-Joli Morne-à-l’eau"; "[-’\\s]+"; sk mode reg
 
 Boolean `regexFlags` keys: `caseInsensitive`, `multiline`, `dotAll`, `comments`,
 `unicodeWords`, `unixLines`. Other keys and non-Boolean values fail.
-No unsupported canonical-equivalence flag is exposed.
+No unsupported canonical-equivalence flag is exposed. Regular expressions are
+case-sensitive unless `caseInsensitive: True` is set.
+
+Common separator patterns from the 4D forum discussions:
+
+```4d
+$text:="je cherche la plage de Bois-Joli"
+
+// Split on spaces only
+Split_string_Ex($text; " "; sk mode regex)
+// ["je","cherche","la","plage","de","Bois-Joli"]
+
+// Split on hyphens only
+Split_string_Ex($text; "-"; sk mode regex)
+// ["je cherche la plage de Bois","Joli"]
+
+// Split on spaces or hyphens; + consumes consecutive separators
+Split_string_Ex($text; "[ -]+"; sk mode regex)
+
+// Split on hyphen or apostrophe
+Split_string_Ex("Morne-à-l’eau"; "[-’]"; sk mode regex)
+// ["Morne","à","l","eau"]
+
+// Split an address list on semicolon or comma
+Split_string_Ex("a@example.com;b@example.com,c@example.com"; "[;,]"; sk mode regex)
+
+// The same simple delimiters using the literal-list mode
+Split_string_Ex($text; ""; 0; {separators: New collection(" "; "-")})
+```
+
+`Split_tokens` returns the same splits with `start`/`length` provenance and can
+retain the separators when `retainSeparators: True` is set.
 
 An empty pattern and other zero-width matches progress safely by Unicode code
 point while a separate output cursor preserves source data. Leading/trailing
