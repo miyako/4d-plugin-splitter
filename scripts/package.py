@@ -47,12 +47,33 @@ def main():
     ):
         shutil.copyfile(source, target)
     manifest = json.loads((resources / "manifest.json").read_text(encoding="utf-8"))
-    if manifest["commands"] != [{
-        "theme": "Splitter",
-        "syntax": "Split_string_Ex(&T;&T;&L;&J):C",
-        "threadSafe": True,
-    }]:
-        raise RuntimeError("Package command registration does not match the M1 contract")
+    expected_syntaxes = (
+        "Split_string_Ex(&T;&T;&L;&J):C",
+        "Split_lines(&T;&J):C",
+        "Split_partition(&T;&T;&L;&J):J",
+        "Split_tokens(&T;&T;&L;&J):C",
+        "Split_regex_scan(&T;&T;&J):C",
+        "Split_regex_extract(&T;&T;&J):C",
+        "Split_words(&T;&T;&J):C",
+        "Split_sentences(&T;&T;&J):C",
+        "Split_identifiers(&T;&J):C",
+        "Split_csv_parse(&T;&J):J",
+        "Split_csv_write(&C;&J):T",
+        "Split_csv_reader_open(&J):L",
+        "Split_csv_reader_feed(&L;&T):J",
+        "Split_csv_reader_finish(&L):J",
+        "Split_csv_reader_dispose(&L):L",
+        "Split_pattern_compile(&T;&J):L",
+        "Split_pattern_dispose(&L):L",
+        "Split_pattern_split(&L;&T;&J):C",
+        "Split_pattern_scan(&L;&T;&J):C",
+        "Split_batch(&C;&T;&L;&J):C",
+    )
+    if manifest["commands"] != [
+        {"theme": "Splitter", "syntax": syntax, "threadSafe": True}
+        for syntax in expected_syntaxes
+    ]:
+        raise RuntimeError("Package command registration does not match the Splitter contract")
     if sha(resources / "icudt79l.dat") != lock["icu"]["data_sha256"]:
         raise RuntimeError("Bundled ICU data does not match the pinned source")
     if not (resources / "licenses/ICU-LICENSE.txt").is_file():
